@@ -1,5 +1,3 @@
-version: '3'
-
 services:
   # Apache Kafka with KRaft (no Zookeeper needed)
   kafka:
@@ -19,26 +17,17 @@ services:
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
     networks:
       - kafka-network
-
-  # Debezium Connect (Open Source - Apache License)
-  debezium:
-    image: debezium/connect:3.0.0.Final
-    ports:
-      - "8083:8083"
-    depends_on:
-      - kafka
-    volumes:
-      - ./configs:/configs
-    command: >
-      bash -c "
-      /kafka/bin/connect-standalone.sh
-      /configs/connect-standalone.properties
-      /configs/sqlserver-connector.properties
-      "
-    networks:
-      - kafka-network
+    healthcheck:
+      test: /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list || exit 1
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
 
   # Microsoft SQL Server (Free Developer Edition)
   sqlserver:
@@ -54,28 +43,99 @@ services:
       MSSQL_PID: "Developer"
     volumes:
       - sqlserver-data:/var/opt/mssql
+      - ./init-sqlserver.sql:/init-sqlserver.sql
     networks:
       - kafka-network
     healthcheck:
       test: /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'YourStrong@Passw0rd' -No -Q "SELECT 1" || exit 1
       interval: 10s
       timeout: 3s
-      retries: 10
+      retries: 30
       start_period: 10s
+
+  # -------------------------------------------------
+  # Kafka Connect – Source (Debezium for SQL Server CDC)
+  # Uses cp-kafka-connect base + Debezium plugin via confluent-hub
+  # Runs in DISTRIBUTED mode so Kafka UI can see it
+  # -------------------------------------------------
+  connect-source:
+    build: ./docker/connect-source
+    container_name: connect-source
+    ports:
+      - "8083:8083"
+    depends_on:
+      kafka:
+        condition: service_healthy
+      sqlserver:
+        condition: service_healthy
+    environment:
+      CONNECT_BOOTSTRAP_SERVERS: kafka:9092
+      CONNECT_REST_ADVERTISED_HOST_NAME: connect-source
+      CONNECT_GROUP_ID: connect-source-group
+      CONNECT_CONFIG_STORAGE_TOPIC: connect-source-configs
+      CONNECT_OFFSET_STORAGE_TOPIC: connect-source-offsets
+      CONNECT_STATUS_STORAGE_TOPIC: connect-source-status
+      CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_STATUS_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_KEY_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      CONNECT_VALUE_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      CONNECT_LISTENERS: http://0.0.0.0:8083
+      CONNECT_REST_PORT: 8083
+      CONNECT_LOG4J_ROOT_LOGLEVEL: INFO
+      CONNECT_PLUGIN_PATH: "/usr/share/confluent-hub-components"
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"
+    networks:
+      - kafka-network
+
+  # -------------------------------------------------
+  # Kafka Connect – Sink (Azure Blob Storage)
+  # Uses cp-kafka-connect base + Azure Blob plugin via confluent-hub
+  # -------------------------------------------------
+  connect-sink:
+    build: ./docker/connect-sink
+    container_name: connect-sink
+    ports:
+      - "8084:8084"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      CONNECT_BOOTSTRAP_SERVERS: kafka:9092
+      CONNECT_REST_ADVERTISED_HOST_NAME: connect-sink
+      CONNECT_GROUP_ID: connect-sink-group
+      CONNECT_CONFIG_STORAGE_TOPIC: connect-sink-configs
+      CONNECT_OFFSET_STORAGE_TOPIC: connect-sink-offsets
+      CONNECT_STATUS_STORAGE_TOPIC: connect-sink-status
+      CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_STATUS_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_KEY_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      CONNECT_VALUE_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      CONNECT_LISTENERS: http://0.0.0.0:8084
+      CONNECT_REST_PORT: 8084
+      CONNECT_LOG4J_ROOT_LOGLEVEL: INFO
+      CONNECT_PLUGIN_PATH: "/usr/share/java,/usr/share/confluent-hub-components"
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"
+    networks:
+      - kafka-network
 
   # Kafka UI (Open Source)
   kafka-ui:
     image: provectuslabs/kafka-ui:latest
+    container_name: kafka-ui
     ports:
       - "8080:8080"
     depends_on:
-      - kafka
-      - debezium
+      kafka:
+        condition: service_healthy
     environment:
       KAFKA_CLUSTERS_0_NAME: local
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
-      KAFKA_CLUSTERS_0_KAFKACONNECT_0_NAME: debezium
-      KAFKA_CLUSTERS_0_KAFKACONNECT_0_ADDRESS: http://debezium:8083
+      KAFKA_CLUSTERS_0_KAFKACONNECT_0_NAME: debezium-source
+      KAFKA_CLUSTERS_0_KAFKACONNECT_0_ADDRESS: http://connect-source:8083
+      KAFKA_CLUSTERS_0_KAFKACONNECT_1_NAME: blob-sink
+      KAFKA_CLUSTERS_0_KAFKACONNECT_1_ADDRESS: http://connect-sink:8084
     networks:
       - kafka-network
 

@@ -1,0 +1,20 @@
+{
+  "name": "azure-blob-sink-connector",
+  "config": {
+    "connector.class": "io.confluent.connect.azure.blob.AzureBlobStorageSinkConnector",
+    "tasks.max": "1",
+    "topics": "cdc-demo.CDC_Demo.dbo.Users",
+    "format.class": "io.confluent.connect.azure.blob.format.json.JsonFormat",
+    "key.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "key.converter.schemas.enable": "false",
+    "value.converter.schemas.enable": "false",
+    "azblob.account.name": "aryanblob123",
+    "azblob.account.key": "YOUR_STORAGE_KEY_HERE",
+    "azblob.container.name": "test-container",
+    "flush.size": "1",
+    "storage.class": "io.confluent.connect.azure.blob.storage.AzureBlobStorage",
+    "confluent.topic.bootstrap.servers": "kafka:9092",
+    "confluent.topic.replication.factor": "1"
+  }
+}

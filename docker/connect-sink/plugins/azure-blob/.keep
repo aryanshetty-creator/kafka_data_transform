@@ -1,0 +1,3 @@
+# Create directory for connector JARs (placeholder, actual JARs will be added manually)
+# This file is just a marker; the actual JAR files need to be placed in the directory.
+# Path: docker/connect-sink/plugins/azure-blob/.keep
