@@ -3,18 +3,23 @@
   "config": {
     "connector.class": "io.debezium.connector.sqlserver.SqlServerConnector",
     "tasks.max": "1",
-    "database.hostname": "sqlserver",
+    "database.hostname": "host.docker.internal",
     "database.port": "1433",
     "database.user": "sa",
-    "database.password": "YourStrong@Passw0rd",
-    "database.names": "CDC_Demo",
+    "database.password": "KafkaSQL@12345",
+    "database.names": "TRACIBILITY",
     "database.encrypt": "false",
     "database.trustServerCertificate": "true",
-    "topic.prefix": "cdc-demo",
-    "table.include.list": "dbo.Users",
+    "topic.prefix": "tracibility",
+    "table.include.list": "dbo._TRACEABILITY",
     "snapshot.mode": "initial",
     "include.schema.changes": "false",
     "schema.history.internal.kafka.bootstrap.servers": "kafka:9092",
-    "schema.history.internal.kafka.topic": "schema-changes.cdc-demo"
+    "schema.history.internal.kafka.topic": "schema-changes.tracibility",
+    "key.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "key.converter.schemas.enable": "true",
+    "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "value.converter.schemas.enable": "true",
+    "time.precision.mode": "connect"
   }
 }

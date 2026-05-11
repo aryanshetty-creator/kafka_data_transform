@@ -1,0 +1,79 @@
+CDC Kafka Blob Storage - Troubleshooting Notes
+================================================
+
+ISSUE: Data not reaching Azure Blob Storage
+--------------------------------------------
+
+SYMPTOMS:
+- Debezium source connector: RUNNING (no errors)
+- Azure Blob sink connector: RUNNING (no errors)
+- But no files appearing in blob storage
+
+HOW WE FOUND THE ISSUE:
+------------------------
+
+1. Checked connector status via REST API:
+   - Source: curl http://localhost:8083/connectors/sqlserver-cdc-connector/status
+   - Sink:   curl http://localhost:8084/connectors/azure-blob-sink-connector/status
+   - Both showed state: RUNNING — no obvious error.
+
+2. Checked sink connector logs (docker logs connect-sink --tail 50):
+   - Found: "DIAGNOSTIC: Connector has 0 total buffered records"
+   - This means the sink is running but not receiving any messages from the topic.
+
+3. Checked source connector logs (docker logs connect-source --tail 50):
+   - Found: "1 records sent during previous 00:06:51"
+   - Debezium IS capturing changes and sending them to Kafka.
+
+4. Listed all Kafka topics:
+   docker exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list
+
+   Found TWO similar topics:
+   - tracibility.TRACIBILITY.dbo._TRACEABILITY   (0 messages)
+   - tracibility.Tracibility.dbo._TRACEABILITY   (12 messages)  <-- actual topic
+
+5. Checked offsets to confirm message count:
+   docker exec kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server localhost:9092 --topic tracibility.Tracibility.dbo._TRACEABILITY
+   Result: tracibility.Tracibility.dbo._TRACEABILITY:0:12
+
+ROOT CAUSE:
+-----------
+TOPIC NAME CASE MISMATCH
+
+- Debezium creates topic names using: {topic.prefix}.{actual_database_name}.{schema}.{table}
+- The actual database name in SQL Server is "Tracibility" (mixed case)
+- So Debezium created: tracibility.Tracibility.dbo._TRACEABILITY
+
+- But in blob-sink-connector.json we had:
+  "topics": "tracibility.TRACIBILITY.dbo._TRACEABILITY"  (all uppercase TRACIBILITY)
+
+- Kafka topic names are CASE SENSITIVE
+- The sink was subscribed to a topic that had 0 messages (auto-created empty topic)
+
+WHAT WE CHANGED:
+----------------
+In configs/blob-sink-connector.json:
+
+BEFORE: "topics": "tracibility.TRACIBILITY.dbo._TRACEABILITY"
+AFTER:  "topics": "tracibility.Tracibility.dbo._TRACEABILITY"
+
+We also added:
+  "consumer.override.auto.offset.reset": "earliest"
+
+This ensures if the sink connector starts after messages are already produced,
+it reads from the beginning rather than only new messages.
+
+AFTER THE FIX:
+- Re-registered the connector
+- Logs showed: "FILES COMMITTED: Topic-partition tracibility.Tracibility.dbo._TRACEABILITY-0, files: 1, target commit offset: 12"
+- All 12 records successfully pushed to Azure Blob Storage
+
+KEY LEARNINGS:
+--------------
+1. Kafka topic names are case-sensitive. Always verify the exact topic name.
+2. Debezium uses the actual database name casing from SQL Server, not what you put in the config.
+3. "connector RUNNING" doesn't mean data is flowing — always check logs for "0 buffered records".
+4. Use kafka-get-offsets.sh to quickly check if a topic has messages.
+5. Use kafka-topics.sh --list to see all topics and spot naming issues.
+6. auto.offset.reset=earliest only helps when there's NO committed offset for the consumer group.
+   If the group already has offsets, you need to reset them with kafka-consumer-groups.sh.

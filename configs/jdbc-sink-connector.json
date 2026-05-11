@@ -1,0 +1,23 @@
+{
+  "name": "jdbc-sink-connector",
+  "config": {
+    "connector.class": "io.confluent.connect.jdbc.JdbcSinkConnector",
+    "tasks.max": "1",
+    "topics": "tracibility.Tracibility.dbo._TRACEABILITY",
+    "connection.url": "jdbc:sqlserver://host.docker.internal:1433;databaseName=TRACIBILITY;encrypt=false;trustServerCertificate=true",
+    "connection.user": "sa",
+    "connection.password": "KafkaSQL@12345",
+    "table.name.format": "_TRACEABILITY_TARGET",
+    "insert.mode": "insert",
+    "pk.mode": "none",
+    "key.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "key.converter.schemas.enable": "true",
+    "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "value.converter.schemas.enable": "true",
+    "transforms": "unwrap",
+    "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState",
+    "transforms.unwrap.drop.tombstones": "true",
+    "transforms.unwrap.delete.handling.mode": "drop",
+    "consumer.override.auto.offset.reset": "earliest"
+  }
+}

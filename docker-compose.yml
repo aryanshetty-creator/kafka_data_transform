@@ -29,30 +29,6 @@ services:
       retries: 10
       start_period: 15s
 
-  # Microsoft SQL Server (Free Developer Edition)
-  sqlserver:
-    image: mcr.microsoft.com/mssql/server:2022-latest
-    hostname: sqlserver
-    container_name: sqlserver
-    ports:
-      - "1433:1433"
-    environment:
-      ACCEPT_EULA: "Y"
-      SA_PASSWORD: "YourStrong@Passw0rd"
-      MSSQL_AGENT_ENABLED: "true"
-      MSSQL_PID: "Developer"
-    volumes:
-      - sqlserver-data:/var/opt/mssql
-      - ./init-sqlserver.sql:/init-sqlserver.sql
-    networks:
-      - kafka-network
-    healthcheck:
-      test: /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'YourStrong@Passw0rd' -No -Q "SELECT 1" || exit 1
-      interval: 10s
-      timeout: 3s
-      retries: 30
-      start_period: 10s
-
   # -------------------------------------------------
   # Kafka Connect – Source (Debezium for SQL Server CDC)
   # Uses cp-kafka-connect base + Debezium plugin via confluent-hub
@@ -65,8 +41,6 @@ services:
       - "8083:8083"
     depends_on:
       kafka:
-        condition: service_healthy
-      sqlserver:
         condition: service_healthy
     environment:
       CONNECT_BOOTSTRAP_SERVERS: kafka:9092
@@ -120,6 +94,38 @@ services:
     networks:
       - kafka-network
 
+  # -------------------------------------------------
+  # Kafka Connect – Sink (JDBC to SQL Server)
+  # Reads CDC data from Kafka, unwraps envelope, writes to target table
+  # -------------------------------------------------
+  connect-jdbc-sink:
+    build: ./docker/connect-jdbc-sink
+    container_name: connect-jdbc-sink
+    ports:
+      - "8085:8085"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      CONNECT_BOOTSTRAP_SERVERS: kafka:9092
+      CONNECT_REST_ADVERTISED_HOST_NAME: connect-jdbc-sink
+      CONNECT_GROUP_ID: connect-jdbc-sink-group
+      CONNECT_CONFIG_STORAGE_TOPIC: connect-jdbc-sink-configs
+      CONNECT_OFFSET_STORAGE_TOPIC: connect-jdbc-sink-offsets
+      CONNECT_STATUS_STORAGE_TOPIC: connect-jdbc-sink-status
+      CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_STATUS_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_KEY_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      CONNECT_VALUE_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      CONNECT_LISTENERS: http://0.0.0.0:8085
+      CONNECT_REST_PORT: 8085
+      CONNECT_LOG4J_ROOT_LOGLEVEL: INFO
+      CONNECT_PLUGIN_PATH: "/usr/share/java,/usr/share/confluent-hub-components"
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"
+    networks:
+      - kafka-network
+
   # Kafka UI (Open Source)
   kafka-ui:
     image: provectuslabs/kafka-ui:latest
@@ -136,11 +142,12 @@ services:
       KAFKA_CLUSTERS_0_KAFKACONNECT_0_ADDRESS: http://connect-source:8083
       KAFKA_CLUSTERS_0_KAFKACONNECT_1_NAME: blob-sink
       KAFKA_CLUSTERS_0_KAFKACONNECT_1_ADDRESS: http://connect-sink:8084
+      KAFKA_CLUSTERS_0_KAFKACONNECT_2_NAME: jdbc-sink
+      KAFKA_CLUSTERS_0_KAFKACONNECT_2_ADDRESS: http://connect-jdbc-sink:8085
     networks:
       - kafka-network
 
-volumes:
-  sqlserver-data:
+volumes: {}
 
 networks:
   kafka-network:

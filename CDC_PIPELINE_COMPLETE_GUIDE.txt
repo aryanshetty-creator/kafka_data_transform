@@ -1,0 +1,362 @@
+================================================================================
+  CDC Pipeline: SQL Server → Kafka → Azure Blob Storage + Target SQL Table
+  A Beginner-Friendly Guide to What We Built, Problems We Hit, and How We Fixed Them
+================================================================================
+
+TABLE OF CONTENTS
+-----------------
+1. What This Project Does
+2. Architecture Overview
+3. How to Start Everything
+4. Step-by-Step: What We Did
+5. Errors We Faced and How We Fixed Them
+6. How to Verify Everything is Working
+7. Common Errors You Might See (and How to Fix Them)
+8. What to Do Next
+9. Useful Commands Cheat Sheet
+
+
+================================================================================
+1. WHAT THIS PROJECT DOES
+================================================================================
+
+This project captures every INSERT, UPDATE, and DELETE that happens in a
+SQL Server table called [_TRACEABILITY], and automatically:
+
+  → Sends the change data to Apache Kafka (a message broker)
+  → Pushes it to Azure Blob Storage (cloud file storage) as JSON files
+  → Inserts it into another SQL Server table called [_TRACEABILITY_TARGET]
+
+This is called CDC (Change Data Capture). Think of it like a security camera
+for your database — it watches every change and records it in multiple places.
+
+
+================================================================================
+2. ARCHITECTURE OVERVIEW
+================================================================================
+
+  SQL Server (_TRACEABILITY table)
+       |
+       | CDC captures changes
+       v
+  Debezium Source Connector (connect-source, port 8083)
+       |
+       | Produces messages to Kafka topic
+       v
+  Apache Kafka (port 9092)
+       |
+       |--- Azure Blob Sink Connector (connect-sink, port 8084)
+       |         |
+       |         v
+       |    Azure Blob Storage (JSON files in "plant84uat" container)
+       |
+       |--- JDBC Sink Connector (connect-jdbc-sink, port 8085)
+                  |
+                  v
+             SQL Server (_TRACEABILITY_TARGET table)
+
+  Kafka UI is available at http://localhost:8080 to monitor everything visually.
+
+
+CONTAINERS RUNNING:
+  - kafka              → The message broker
+  - connect-source     → Reads CDC changes from SQL Server
+  - connect-sink       → Writes to Azure Blob Storage
+  - connect-jdbc-sink  → Writes to SQL Server target table
+  - kafka-ui           → Web dashboard to see topics and connectors
+
+
+================================================================================
+3. HOW TO START EVERYTHING
+================================================================================
+
+STEP 1: Start all Docker containers
+  > cd c:\Users\CZ9EJC\cdc_kakfka_blob_storage
+  > docker-compose up -d
+
+STEP 2: Wait about 30 seconds for everything to start up
+
+STEP 3: Register the Debezium source connector
+  > docker cp configs\debezium-connector.json connect-source:/tmp/debezium-connector.json
+  > docker exec connect-source bash -c "curl -s -X POST -H 'Content-Type: application/json' -d @/tmp/debezium-connector.json http://localhost:8083/connectors"
+
+STEP 4: Register the Azure Blob sink connector
+  > docker cp configs\blob-sink-connector.json connect-sink:/tmp/blob-sink.json
+  > docker exec connect-sink bash -c "curl -s -X POST -H 'Content-Type: application/json' -d @/tmp/blob-sink.json http://localhost:8084/connectors"
+
+STEP 5: Register the JDBC sink connector
+  > docker cp configs\jdbc-sink-connector.json connect-jdbc-sink:/tmp/jdbc-sink.json
+  > docker exec connect-jdbc-sink bash -c "curl -s -X POST -H 'Content-Type: application/json' -d @/tmp/jdbc-sink.json http://localhost:8085/connectors"
+
+STEP 6: Verify all connectors are running (see Section 6)
+
+
+================================================================================
+4. STEP-BY-STEP: WHAT WE DID
+================================================================================
+
+4.1 STARTED WITH DEBEZIUM + BLOB STORAGE
+-----------------------------------------
+  - Set up Debezium to capture CDC from SQL Server
+  - Set up Azure Blob Storage sink to write CDC data as JSON files
+  - Both connectors showed as RUNNING but no data appeared in blob storage
+
+4.2 FOUND THE TOPIC NAME CASE MISMATCH
+----------------------------------------
+  - Debezium created a topic named: tracibility.Tracibility.dbo._TRACEABILITY
+    (with "Tracibility" matching SQL Server's actual database name casing)
+  - But the blob sink was subscribed to: tracibility.TRACIBILITY.dbo._TRACEABILITY
+    (with "TRACIBILITY" all uppercase)
+  - Kafka topic names are CASE SENSITIVE!
+  - Fixed by updating blob-sink-connector.json with the correct topic name
+
+4.3 FIXED CONSUMER OFFSET ISSUE
+---------------------------------
+  - After fixing the topic name, the sink still showed 0 records
+  - The consumer group had already committed offsets past the existing messages
+  - Added "consumer.override.auto.offset.reset": "earliest" to the config
+  - Also reset consumer group offsets using kafka-consumer-groups.sh
+
+4.4 CHANGED AZURE STORAGE ACCOUNT
+-----------------------------------
+  - Updated blob-sink-connector.json with new account name, key, and container
+  - Had to delete the connector, reset consumer group offsets, and re-register
+  - Important: consumer group offsets persist even after connector deletion!
+
+4.5 ADDED JDBC SINK TO WRITE TO SQL SERVER TARGET TABLE
+---------------------------------------------------------
+  - Created a new Docker container (connect-jdbc-sink) with:
+    - Confluent JDBC Sink Connector plugin
+    - Microsoft SQL Server JDBC driver (mssql-jdbc)
+    - Debezium core JARs (for the ExtractNewRecordState SMT)
+
+  - The JDBC sink needs the Debezium CDC envelope unwrapped because:
+    CDC data looks like: { "before": null, "after": { actual data }, "op": "c" }
+    But SQL table expects flat columns, not nested JSON
+    So we use ExtractNewRecordState SMT to pull out just the "after" fields
+
+  - We had to enable schemas on the source connector because:
+    The JDBC sink needs to know column types to build SQL INSERT statements
+    Without schema, it gets a raw HashMap and can't map to SQL types
+
+4.6 FIXED DATETIME TYPE MISMATCH
+----------------------------------
+  - First attempt failed: "bigint is incompatible with datetime2"
+  - Debezium converts datetime columns to epoch milliseconds (bigint) by default
+  - Fixed by adding "time.precision.mode": "connect" to debezium-connector.json
+  - This makes Debezium use Kafka Connect's Timestamp logical type
+  - The JDBC sink then correctly converts it to SQL datetime2
+
+4.7 FIXED IDENTITY COLUMN ERROR
+---------------------------------
+  - Next error: "Cannot insert explicit value for identity column"
+  - The _TRACEABILITY_TARGET table had an IDENTITY column (auto-increment)
+  - Debezium sends the ID value from the source table, but SQL Server
+    doesn't allow explicit inserts into identity columns by default
+  - Fixed by recreating the target table with bigint instead of identity
+
+
+================================================================================
+5. ERRORS WE FACED AND HOW WE FIXED THEM
+================================================================================
+
+ERROR 1: Docker build fails with "i/o timeout"
+-----------------------------------------------
+  Message: "dial tcp 172.64.144.78:443: i/o timeout"
+  Cause:   Docker can't reach Docker Hub (network/VPN/proxy issue)
+  Fix:     Pre-pull the base images manually:
+           > docker pull confluentinc/cp-kafka-connect:7.5.0
+           > docker pull confluentinc/cp-server-connect-base:7.5.0
+           Then run docker-compose up -d again
+
+ERROR 2: Topic name case mismatch (0 records in sink)
+------------------------------------------------------
+  Message: "DIAGNOSTIC: Connector has 0 total buffered records"
+  Cause:   Debezium uses actual SQL Server database name casing in topic names
+           Database was "Tracibility" (mixed case), not "TRACIBILITY" (uppercase)
+  Fix:     Check exact topic name with:
+           > docker exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list
+           Update the "topics" field in your sink connector config to match exactly
+
+ERROR 3: Sink not picking up existing messages
+------------------------------------------------
+  Message: "Found no committed offset for partition ... 0 buffered records"
+  Cause:   Default auto.offset.reset is "latest" (only reads NEW messages)
+  Fix:     Add to sink connector config:
+           "consumer.override.auto.offset.reset": "earliest"
+           If consumer group already has committed offsets, reset them:
+           > docker exec kafka /opt/kafka/bin/kafka-consumer-groups.sh \
+               --bootstrap-server localhost:9092 \
+               --group connect-azure-blob-sink-connector \
+               --reset-offsets --to-earliest --all-topics --execute
+
+ERROR 4: Connect worker crashes — cleanup.policy error
+--------------------------------------------------------
+  Message: "Topic 'connect-source-offsets' is required to have 'cleanup.policy=compact'"
+  Cause:   Internal topic was deleted and auto-recreated with wrong settings
+  Fix:     > docker exec kafka /opt/kafka/bin/kafka-configs.sh \
+               --bootstrap-server localhost:9092 \
+               --alter --topic connect-source-offsets \
+               --add-config cleanup.policy=compact
+           Do the same for connect-source-configs and connect-source-status
+
+ERROR 5: JDBC Sink — bigint incompatible with datetime2
+---------------------------------------------------------
+  Message: "Operand type clash: bigint is incompatible with datetime2"
+  Cause:   Debezium converts datetime/datetime2 to epoch milliseconds (bigint)
+           but target table has datetime2 columns
+  Fix:     Add to debezium-connector.json:
+           "time.precision.mode": "connect"
+           This makes Debezium output Kafka Connect Timestamp logical types
+           which the JDBC sink correctly maps to datetime2
+
+ERROR 6: JDBC Sink — Cannot insert into identity column
+---------------------------------------------------------
+  Message: "Cannot insert explicit value for identity column when IDENTITY_INSERT is OFF"
+  Cause:   Target table has an IDENTITY column (auto-increment)
+           Debezium sends the original ID value which can't be inserted
+  Fix:     Recreate the target table without the IDENTITY property
+           Change the column from "ID INT IDENTITY" to just "ID BIGINT"
+
+
+================================================================================
+6. HOW TO VERIFY EVERYTHING IS WORKING
+================================================================================
+
+CHECK 1: Are all containers running?
+  > docker-compose ps
+  All containers should show "Up" or "Healthy"
+
+CHECK 2: Are all connectors running?
+  > docker exec connect-source bash -c "curl -s http://localhost:8083/connectors/sqlserver-cdc-connector/status"
+  > docker exec connect-sink bash -c "curl -s http://localhost:8084/connectors/azure-blob-sink-connector/status"
+  > docker exec connect-jdbc-sink bash -c "curl -s http://localhost:8085/connectors/jdbc-sink-connector/status"
+  All should show: "state": "RUNNING" for both connector and tasks
+
+CHECK 3: Does the Kafka topic have messages?
+  > docker exec kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server localhost:9092 --topic tracibility.Tracibility.dbo._TRACEABILITY
+  Should show something like: tracibility.Tracibility.dbo._TRACEABILITY:0:14
+  The last number is how many messages are in the topic
+
+CHECK 4: Is data in blob storage?
+  Go to Azure Portal → Storage Account (kafkapocindia) → Container (plant84uat)
+  You should see folders like: topics/tracibility.Tracibility.dbo._TRACEABILITY/partition=0/
+
+CHECK 5: Is data in the target table?
+  Run in SQL Server: SELECT COUNT(*) FROM [_TRACEABILITY_TARGET]
+  Should match the number of records in the source table
+
+CHECK 6: Test a live change
+  INSERT a row into [_TRACEABILITY] in SQL Server
+  Within a few seconds:
+    - A new message appears in the Kafka topic
+    - A new JSON file appears in blob storage
+    - The row appears in [_TRACEABILITY_TARGET]
+
+
+================================================================================
+7. COMMON ERRORS YOU MIGHT SEE (AND HOW TO FIX THEM)
+================================================================================
+
+"Connector XYZ not found"
+  → The connector was never registered or was deleted. Re-register it (Step 3-5).
+
+"Connection refused" when registering a connector
+  → The connect worker isn't ready yet. Wait 20-30 seconds and try again.
+
+"Table '_TRACEABILITY_TARGET' doesn't exist"
+  → Create the target table in SQL Server before registering the JDBC sink.
+
+"No columns found for table"
+  → Column names in the target table don't match the source. Check exact casing.
+
+"org.apache.kafka.connect.errors.DataException: Failed to deserialize"
+  → Mismatch between schemas.enable setting on source vs sink.
+    Source has schemas.enable=true, so sinks that want raw JSON need
+    schemas.enable=false at their own connector level.
+
+Connector shows RUNNING but no data flows
+  → Check the logs: docker logs connect-sink --tail 30
+  → Check the topic has messages (CHECK 3 above)
+  → Check consumer group offsets aren't past the data
+
+"LEADER_NOT_AVAILABLE" errors in logs
+  → Usually temporary. Kafka is still electing a leader. Wait a few seconds.
+
+
+================================================================================
+8. WHAT TO DO NEXT
+================================================================================
+
+IDEA 1: Add more tables
+  - Enable CDC on additional SQL Server tables
+  - Update debezium-connector.json: "table.include.list": "dbo.Table1,dbo.Table2"
+  - Create corresponding target tables and blob sink configs
+
+IDEA 2: Handle updates and deletes in target table
+  - Currently using "insert.mode": "insert" (inserts only)
+  - For upsert (insert + update), change to:
+    "insert.mode": "upsert"
+    "pk.mode": "record_value"
+    "pk.fields": "YourPrimaryKeyColumn"
+  - The target table needs a primary key for upsert to work
+
+IDEA 3: Add monitoring and alerting
+  - Use Kafka UI (http://localhost:8080) to monitor topics and connectors
+  - Set up alerts for connector FAILED states
+
+IDEA 4: Move to production
+  - Use environment variables or secrets for passwords and keys
+  - Never hardcode credentials in JSON config files
+  - Increase replication factors from 1 to 3
+  - Add proper resource limits to Docker containers
+  - Set up proper networking (don't use host.docker.internal)
+
+IDEA 5: Partition and organize blob storage
+  - Add "path.format": "'year'=YYYY/'month'=MM/'day'=dd" to blob sink config
+  - This organizes files by date in blob storage
+
+
+================================================================================
+9. USEFUL COMMANDS CHEAT SHEET
+================================================================================
+
+START EVERYTHING:
+  docker-compose up -d
+
+STOP EVERYTHING:
+  docker-compose down
+
+CHECK CONTAINER STATUS:
+  docker-compose ps
+
+LIST ALL KAFKA TOPICS:
+  docker exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list
+
+CHECK MESSAGE COUNT IN A TOPIC:
+  docker exec kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server localhost:9092 --topic <topic-name>
+
+READ MESSAGES FROM A TOPIC:
+  docker exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic <topic-name> --from-beginning --timeout-ms 10000
+
+LIST CONNECTORS ON A WORKER:
+  docker exec <container> bash -c "curl -s http://localhost:<port>/connectors"
+
+CHECK CONNECTOR STATUS:
+  docker exec <container> bash -c "curl -s http://localhost:<port>/connectors/<name>/status"
+
+DELETE A CONNECTOR:
+  docker exec <container> bash -c "curl -s -X DELETE http://localhost:<port>/connectors/<name>"
+
+RESTART A FAILED CONNECTOR:
+  docker exec <container> bash -c "curl -s -X POST http://localhost:<port>/connectors/<name>/restart?includeTasks=true"
+
+CHECK CONTAINER LOGS:
+  docker logs <container-name> --tail 50
+
+RESET CONSUMER GROUP OFFSETS:
+  docker exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --group <group-name> --reset-offsets --to-earliest --all-topics --execute
+
+================================================================================
+  End of Guide
+================================================================================
