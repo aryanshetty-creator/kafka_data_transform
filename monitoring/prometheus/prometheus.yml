@@ -1,0 +1,32 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  # Kafka Broker JMX metrics
+  - job_name: 'kafka'
+    static_configs:
+      - targets: ['kafka:7071']
+        labels:
+          instance: 'kafka-broker'
+
+  # Kafka Connect Source (Debezium)
+  - job_name: 'connect-source'
+    static_configs:
+      - targets: ['connect-source:7072']
+        labels:
+          instance: 'debezium-source'
+
+  # Kafka Connect Sink (Azure Blob)
+  - job_name: 'connect-sink'
+    static_configs:
+      - targets: ['connect-sink:7073']
+        labels:
+          instance: 'blob-sink'
+
+  # Kafka Connect JDBC Sink
+  - job_name: 'connect-jdbc-sink'
+    static_configs:
+      - targets: ['connect-jdbc-sink:7074']
+        labels:
+          instance: 'jdbc-sink'

@@ -1,0 +1,79 @@
+lowercaseOutputName: true
+lowercaseOutputLabelNames: true
+
+rules:
+  # Connector Metrics (MBeans include name key)
+  - pattern: 'kafka.connect<type=connector-metrics, connector=(.+), (.+)><>(.+): (.+)'
+    name: kafka_connect_connector_metrics_$3
+    type: GAUGE
+    labels:
+      connector: $1
+
+  - pattern: 'kafka.connect<type=connector-metrics, connector=(.+)><>(.+): (.+)'
+    name: kafka_connect_connector_metrics_$2
+    type: GAUGE
+    labels:
+      connector: $1
+
+  # Task Metrics
+  - pattern: 'kafka.connect<type=connector-task-metrics, connector=(.+), task=(.+), (.+)><>(.+): (.+)'
+    name: kafka_connect_connector_task_metrics_$4
+    type: GAUGE
+    labels:
+      connector: $1
+      task: $2
+
+  - pattern: 'kafka.connect<type=connector-task-metrics, connector=(.+), task=(.+)><>(.+): (.+)'
+    name: kafka_connect_connector_task_metrics_$3
+    type: GAUGE
+    labels:
+      connector: $1
+      task: $2
+
+  # Source Task Metrics
+  - pattern: 'kafka.connect<type=source-task-metrics, connector=(.+), task=(.+), (.+)><>(.+): (.+)'
+    name: kafka_connect_source_task_metrics_$4
+    type: GAUGE
+    labels:
+      connector: $1
+      task: $2
+
+  - pattern: 'kafka.connect<type=source-task-metrics, connector=(.+), task=(.+)><>(.+): (.+)'
+    name: kafka_connect_source_task_metrics_$3
+    type: GAUGE
+    labels:
+      connector: $1
+      task: $2
+
+  # Sink Task Metrics
+  - pattern: 'kafka.connect<type=sink-task-metrics, connector=(.+), task=(.+), (.+)><>(.+): (.+)'
+    name: kafka_connect_sink_task_metrics_$4
+    type: GAUGE
+    labels:
+      connector: $1
+      task: $2
+
+  - pattern: 'kafka.connect<type=sink-task-metrics, connector=(.+), task=(.+)><>(.+): (.+)'
+    name: kafka_connect_sink_task_metrics_$3
+    type: GAUGE
+    labels:
+      connector: $1
+      task: $2
+
+  # Worker Metrics
+  - pattern: 'kafka.connect<type=connect-worker-metrics, (.+)><>(.+): (.+)'
+    name: kafka_connect_worker_metrics_$2
+    type: GAUGE
+
+  - pattern: 'kafka.connect<type=connect-worker-metrics><>(.+): (.+)'
+    name: kafka_connect_worker_metrics_$1
+    type: GAUGE
+
+  # Worker Rebalance Metrics
+  - pattern: 'kafka.connect<type=connect-worker-rebalance-metrics, (.+)><>(.+): (.+)'
+    name: kafka_connect_worker_rebalance_metrics_$2
+    type: GAUGE
+
+  - pattern: 'kafka.connect<type=connect-worker-rebalance-metrics><>(.+): (.+)'
+    name: kafka_connect_worker_rebalance_metrics_$1
+    type: GAUGE

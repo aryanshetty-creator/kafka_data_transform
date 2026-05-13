@@ -7,6 +7,7 @@ services:
     ports:
       - "9092:9092"
       - "9094:9094"
+      - "7071:7071"
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
@@ -20,10 +21,14 @@ services:
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_OPTS: "-javaagent:/opt/jmx-exporter/jmx_prometheus_javaagent.jar=7071:/opt/jmx-exporter/kafka-broker.yml"
+    volumes:
+      - ./monitoring/jmx-exporter/jmx_prometheus_javaagent.jar:/opt/jmx-exporter/jmx_prometheus_javaagent.jar:ro
+      - ./monitoring/jmx-exporter/kafka-broker.yml:/opt/jmx-exporter/kafka-broker.yml:ro
     networks:
       - kafka-network
     healthcheck:
-      test: /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list || exit 1
+      test: ["CMD-SHELL", "KAFKA_OPTS='' /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -39,6 +44,7 @@ services:
     container_name: connect-source
     ports:
       - "8083:8083"
+      - "7072:7072"
     depends_on:
       kafka:
         condition: service_healthy
@@ -59,6 +65,9 @@ services:
       CONNECT_LOG4J_ROOT_LOGLEVEL: INFO
       CONNECT_PLUGIN_PATH: "/usr/share/confluent-hub-components"
       KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"
+      KAFKA_OPTS: "-javaagent:/opt/jmx-exporter/jmx_prometheus_javaagent.jar=7072:/opt/jmx-exporter/kafka-connect.yml"
+    volumes:
+      - ./monitoring/jmx-exporter/kafka-connect.yml:/opt/jmx-exporter/kafka-connect.yml:ro
     networks:
       - kafka-network
 
@@ -71,6 +80,7 @@ services:
     container_name: connect-sink
     ports:
       - "8084:8084"
+      - "7073:7073"
     depends_on:
       kafka:
         condition: service_healthy
@@ -91,6 +101,9 @@ services:
       CONNECT_LOG4J_ROOT_LOGLEVEL: INFO
       CONNECT_PLUGIN_PATH: "/usr/share/java,/usr/share/confluent-hub-components"
       KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"
+      KAFKA_OPTS: "-javaagent:/opt/jmx-exporter/jmx_prometheus_javaagent.jar=7073:/opt/jmx-exporter/kafka-connect.yml"
+    volumes:
+      - ./monitoring/jmx-exporter/kafka-connect.yml:/opt/jmx-exporter/kafka-connect.yml:ro
     networks:
       - kafka-network
 
@@ -103,6 +116,7 @@ services:
     container_name: connect-jdbc-sink
     ports:
       - "8085:8085"
+      - "7074:7074"
     depends_on:
       kafka:
         condition: service_healthy
@@ -123,6 +137,9 @@ services:
       CONNECT_LOG4J_ROOT_LOGLEVEL: INFO
       CONNECT_PLUGIN_PATH: "/usr/share/java,/usr/share/confluent-hub-components"
       KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"
+      KAFKA_OPTS: "-javaagent:/opt/jmx-exporter/jmx_prometheus_javaagent.jar=7074:/opt/jmx-exporter/kafka-connect.yml"
+    volumes:
+      - ./monitoring/jmx-exporter/kafka-connect.yml:/opt/jmx-exporter/kafka-connect.yml:ro
     networks:
       - kafka-network
 
@@ -147,7 +164,54 @@ services:
     networks:
       - kafka-network
 
-volumes: {}
+  # -------------------------------------------------
+  # Prometheus - Metrics Collection
+  # Scrapes JMX metrics from Kafka & Connect services
+  # UI: http://localhost:9090
+  # -------------------------------------------------
+  prometheus:
+    image: prom/prometheus:v2.51.0
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.retention.time=7d'
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks:
+      - kafka-network
+
+  # -------------------------------------------------
+  # Grafana - Monitoring Dashboards
+  # Pre-configured with Prometheus datasource + CDC dashboard
+  # UI: http://localhost:3000 (admin/admin)
+  # -------------------------------------------------
+  grafana:
+    image: grafana/grafana:10.4.1
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    networks:
+      - kafka-network
+
+volumes:
+  prometheus-data:
+  grafana-data:
 
 networks:
   kafka-network:

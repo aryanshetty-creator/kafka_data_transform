@@ -1,0 +1,44 @@
+lowercaseOutputName: true
+lowercaseOutputLabelNames: true
+
+rules:
+  # Kafka Broker Metrics
+  - pattern: kafka.server<type=BrokerTopicMetrics, name=(.+)><>(\w+)
+    name: kafka_server_brokertopicmetrics_$1_$2
+    type: GAUGE
+
+  - pattern: kafka.server<type=ReplicaManager, name=(.+)><>(\w+)
+    name: kafka_server_replicamanager_$1_$2
+    type: GAUGE
+
+  - pattern: kafka.controller<type=KafkaController, name=(.+)><>(\w+)
+    name: kafka_controller_kafkacontroller_$1_$2
+    type: GAUGE
+
+  - pattern: kafka.network<type=RequestMetrics, name=RequestsPerSec, request=(.+), version=(.+)><>(\w+)
+    name: kafka_network_requestmetrics_requests_per_sec
+    type: GAUGE
+    labels:
+      request: $1
+      version: $2
+
+  - pattern: kafka.server<type=KafkaRequestHandlerPool, name=RequestHandlerAvgIdlePercent><>(\w+)
+    name: kafka_server_kafkarequesthandlerpool_requesthandleravgidlepercent_$1
+    type: GAUGE
+
+  # Consumer Group / Lag
+  - pattern: kafka.server<type=FetcherLagMetrics, name=(.+), clientId=(.+), topic=(.+), partition=(.+)><>Value
+    name: kafka_server_fetcherlagmetrics_$1
+    type: GAUGE
+    labels:
+      clientId: $2
+      topic: $3
+      partition: $4
+
+  # Log size
+  - pattern: kafka.log<type=Log, name=Size, topic=(.+), partition=(.+)><>Value
+    name: kafka_log_log_size
+    type: GAUGE
+    labels:
+      topic: $1
+      partition: $2
